@@ -12,6 +12,7 @@ class ConsentRecord(models.Model):
         LOCATION = "location", "Location processing"
         VOICE = "voice", "Voice processing"
         SENSITIVE_DATA = "sensitive_data", "Sensitive data"
+        EARLY_PHOTO_REVEAL = "early_photo_reveal", "Optional instant photo reveal"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     user = models.ForeignKey(

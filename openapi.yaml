@@ -763,6 +763,114 @@ paths:
       responses:
         '200': {description: Finance-role purchase queue without phone or callback payloads.}
         '403': {description: Finance staff role required.}
+  /me/early-reveal/privacy/:
+    get:
+      operationId: earlyPhotoPrivacy
+      tags:
+      - Store
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Current optional visibility, notice and exact consent_version.
+            No-store.
+    put:
+      operationId: setEarlyPhotoPrivacy
+      tags:
+      - Store
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Saved consent. Existing users default off; wrong notice revision
+            is rejected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - enabled
+              - version
+              properties:
+                enabled:
+                  type: boolean
+                version:
+                  type: string
+  /matches/{match_id}/early-reveal/:
+    get:
+      operationId: earlyPhotoOffer
+      tags:
+      - Store
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: available, unlocked, amount_kes 200 and resumable order. No
+            photo URL.
+      parameters: &id002
+      - &id001
+        $ref: '#/components/parameters/MatchId'
+  /matches/{match_id}/early-reveal/checkout/:
+    post:
+      operationId: buyEarlyPhoto
+      tags:
+      - Store
+      security:
+      - bearerAuth: []
+      responses:
+        '202':
+          description: Durable order_id, purchase_id, status and amount_kes. Prices
+            are server-controlled; eligibility and phone limits enforced.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+              - phone
+              properties:
+                phone:
+                  type: string
+      parameters:
+      - *id001
+      - in: header
+        name: Idempotency-Key
+        required: true
+        schema:
+          type: string
+          maxLength: 128
+  /early-reveal/orders/{order_id}/:
+    get:
+      operationId: earlyPhotoOrder
+      tags:
+      - Store
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Purchaser-only payment and fulfillment state, including refund_review.
+      parameters:
+      - in: path
+        name: order_id
+        required: true
+        schema:
+          type: string
+          format: uuid
+  /matches/{match_id}/early-reveal/photo/:
+    get:
+      operationId: earlyPhotoAccess
+      tags:
+      - Store
+      security:
+      - bearerAuth: []
+      responses:
+        '200':
+          description: Photo-only signed URL valid for 60 seconds. No identity fields.
+            Requires paid scoped access and current owner consent; no-store.
+      parameters: *id002
   /store/products/:
     get:
       operationId: listStoreProducts

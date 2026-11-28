@@ -2,6 +2,8 @@ import uuid
 
 from django.conf import settings
 from django.db import models
+from django.db.models.functions import Now
+from django.utils import timezone
 
 
 class FinancialTransaction(models.Model):
@@ -112,6 +114,96 @@ class PaymentCallbackLog(models.Model):
     payload = models.JSONField(default=dict)
     received_at = models.DateTimeField(auto_now_add=True)
     processed_at = models.DateTimeField(null=True, blank=True)
+    payload_ciphertext = models.BinaryField(default=bytes, db_default=b"", blank=True)
+    revision = models.PositiveIntegerField(default=0, db_default=0)
+    next_attempt_at = models.DateTimeField(default=timezone.now, db_default=Now())
+    lease_until = models.DateTimeField(null=True, blank=True)
+    attempts = models.PositiveIntegerField(default=0, db_default=0)
+    last_error = models.CharField(max_length=64, blank=True, db_default="")
 
     class Meta:
-        indexes = [models.Index(fields=["received_at", "processed_at"])]
+        indexes = [
+            models.Index(fields=["received_at", "processed_at"]),
+            models.Index(
+                fields=["next_attempt_at"],
+                condition=models.Q(processed_at__isnull=True),
+                name="payment_pending_recovery",
+            ),
+        ]
+
+
+class EarlyRevealOrder(models.Model):
+    """A one-way photo unlock, bound to a match, consent epoch and approved photo."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    purchase = models.OneToOneField(Purchase, on_delete=models.CASCADE, related_name="early_reveal")
+    viewer = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True
+    )
+    match = models.ForeignKey("matching.Match", on_delete=models.SET_NULL, null=True, blank=True)
+    target = models.ForeignKey("profiles.Profile", on_delete=models.SET_NULL, null=True, blank=True)
+    owner_consent = models.ForeignKey(
+        "compliance.ConsentRecord", on_delete=models.SET_NULL, null=True, blank=True
+    )
+    photo_digest = models.CharField(max_length=64, blank=True)
+    status = models.CharField(
+        max_length=24,
+        default="reserved",
+        choices=[
+            ("reserved", "Waiting to initiate"),
+            ("starting", "Initiating payment"),
+            ("pending", "Waiting for payment"),
+            ("payment_unknown", "Payment needs reconciliation"),
+            ("granted", "Photo unlocked"),
+            ("failed", "Payment failed"),
+            ("expired", "Payment expired"),
+            ("refund_review", "Refund review required"),
+            ("refunded", "Refunded"),
+        ],
+    )
+    failure_reason = models.CharField(max_length=64, blank=True)
+    refund_reference = models.CharField(max_length=128, blank=True)
+    lease_until = models.DateTimeField(null=True, blank=True)
+    granted_at = models.DateTimeField(null=True, blank=True)
+    first_viewed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["status", "created_at"], name="early_reveal_recovery")]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["viewer", "match"],
+                condition=models.Q(
+                    status__in=["reserved", "starting", "pending", "payment_unknown"]
+                ),
+                name="one_pending_early_reveal",
+            ),
+            models.UniqueConstraint(
+                fields=["viewer", "match", "owner_consent", "photo_digest"],
+                condition=models.Q(status="granted"),
+                name="one_paid_photo_per_consent",
+            ),
+        ]
+
+    def clean(self):
+        from django.core.exceptions import ValidationError
+
+        if self.status == "refunded" and not self.refund_reference.strip():
+            raise ValidationError(
+                {"refund_reference": "Enter the confirmed merchant refund reference."}
+            )
+
+        if (
+            self.status == "failed"
+            and self.pk
+            and not self.refund_reference.strip()
+            and type(self).objects.filter(pk=self.pk, status="payment_unknown").exists()
+        ):
+            raise ValidationError(
+                {
+                    "refund_reference": (
+                        "Enter the merchant reference confirming no payment was taken."
+                    )
+                }
+            )

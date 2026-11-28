@@ -1,3 +1,4 @@
+from apps.profiles.models import MatchingPreference, Profile
 from django.db import transaction
 from django.utils import timezone
 from rest_framework import status
@@ -5,8 +6,6 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
-
-from apps.profiles.models import MatchingPreference, Profile
 
 from .models import ConsentRecord, DataSubjectRequest
 from .serializers import ConsentSerializer, ConsentWriteSerializer, ErasureRequestSerializer

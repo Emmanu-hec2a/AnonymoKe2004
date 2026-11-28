@@ -188,6 +188,8 @@ REST_FRAMEWORK = {
         "chat_activity": "120/min",
         "chat_media": "20/hour",
         "match_actions": "30/min",
+        "early_reveal_read": "120/min",
+        "early_reveal_checkout": "10/hour",
         "matches": "120/min",
         "report": "30/hour",
         "block": "60/hour",
@@ -288,11 +290,19 @@ CELERY_BEAT_SCHEDULE = {
         "task": "apps.accounts.tasks.purge_expired_auth_records",
         "schedule": 3600,
     },
+    "recover-early-reveal-payments": {
+        "task": "apps.store.tasks.recover_early_reveal_payments",
+        "schedule": 60,
+    },
     "expire-stale-purchases-every-10-minutes": {
         "task": "apps.store.tasks.expire_stale_purchases",
         "schedule": 600,
     },
 }
+
+# Enable only after releasing the direct-distribution build and merchant refund procedure.
+EARLY_REVEAL_MPESA_ENABLED = env.bool("EARLY_REVEAL_MPESA_ENABLED", default=False)
+EARLY_REVEAL_CONSENT_VERSION = "early-photo-2026-11-29"
 
 ROOT_LOGGER_NAME = "anonymoke"
 LOGGING = {

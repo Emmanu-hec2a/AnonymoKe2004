@@ -1,7 +1,7 @@
 Privacy Policy
 ANONYMOKE PRIVACY POLICY
 Effective Date: November 16, 2026
-Last Updated: November 16, 2026
+Last Updated: November 29, 2026
 
 1. Introduction and Data Controller Details
 Welcome to AnonymoKe ("we," "our," or "us"). We operate an anonymity-first, location-based social discovery and dating mobile application designed for users in Kenya.
@@ -23,7 +23,7 @@ Optional height, short biography, prompt responses, and selected interest tags.
 15-Second Audio Capsules: Voice recordings uploaded to represent your personality during discovery.
 
 C. Visual & Identity Verification Data (Sensitive Personal Data)
-Blurred & Unblurred Profile Photos: When you upload a photo, our system automatically generates a blurred public version for anonymous discovery. Your unblurred original photo remains hidden on secure servers until mutual unmasking consent is granted.
+Blurred & Unblurred Profile Photos: When you upload a photo, our system automatically generates a blurred public version for anonymous discovery. Your unblurred original photo remains hidden on secure servers until mutual unmasking consent is granted, unless you separately enable the optional photo visibility described in section 9.
 Identity Verification Checks: If you complete identity or liveness verification (e.g., via Smile ID), biometric liveness confirmation tokens are processed strictly to verify authenticity and prevent impersonation.
 
 D. Precise Geolocation Data
@@ -41,7 +41,7 @@ We process your personal data under the following lawful grounds:
 4. Legitimate Interests: To detect fraud, prevent M-Pesa scams, enforce anti-solicitation rules, and maintain platform security.
 
 4. How We Use Your Data
-Progressive Disclosure Matching: Displaying blurred avatars, aliases, approximate distances, and voice capsules in the discovery deck, and revealing full profiles only upon mutual match consent.
+Progressive Disclosure Matching: Displaying blurred avatars, aliases, approximate distances, and voice capsules in the discovery deck, and revealing full profiles upon mutual consent. Optional one-way photo access is described separately in section 9.
 Trust & Safety Moderation: Automated and human screening of profiles, audio, and messages to block spam, harassment, underage users, and illegal commercial solicitation.
 Payment Fulfillment: Processing M-Pesa STK Push callbacks and crediting digital boosts or subscriptions.
 
@@ -74,3 +74,8 @@ As a data subject in Kenya, you have the right to:
 6. Data Portability to receive your data in a structured, machine-readable format (JSON).  
 7. Object to specific processing activities.
 To exercise any of these rights, use the in-app privacy controls or email privacy@anonymoke.co.ke. We will respond within statutory timelines. If unsatisfied with our response, you have the right to lodge a complaint with the Office of the Data Protection Commissioner (ODPC).
+
+9. Optional Instant Photo Reveal (added November 29, 2026)
+Your original photo remains private under the normal mutual reveal rules unless you separately enable Optional instant photo visibility in Privacy and consents. This choice is off by default, including for existing accounts. Enabling it allows existing matches to purchase one-way access to your current approved profile photo without a separate request or identity verification. This does not reveal your private name, contact details, social handles or matching preferences, and does not enable photo messaging. Normal mutual reveal remains subject to its usual rules.
+You can withdraw this optional permission at any time. Replacing the photo, ending the match, blocking the viewer, pausing the profile, suspension or account deletion also prevents further early-photo access. Existing signed photo links can remain valid for up to 60 seconds. We cannot recall an image a viewer has already seen or saved. Re-enabling the option does not restore purchases tied to a previous consent or photo.
+Early photo reveal is a one-time, profile-specific feature. If confirmed payment cannot be fulfilled because availability changed, we retain a payment-review record for merchant refund handling and do not disclose the photo. Short-lived encrypted payment callback proof is retained for up to 30 days for reconciliation; minimal financial and refund references follow the financial retention policy above.

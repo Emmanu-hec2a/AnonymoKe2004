@@ -1,7 +1,6 @@
+from apps.accounts.models import User
 from django.test import TestCase
 from rest_framework.test import APIClient
-
-from apps.accounts.models import User
 
 from .models import Product
 
@@ -15,7 +14,7 @@ class StoreCatalogueTests(TestCase):
         response = client.get("/api/v1/store/products/")
         self.assertEqual(response.status_code, 200)
         kinds = {item["kind"] for item in response.data}
-        self.assertEqual(kinds, {"premium", "boost", "unmask_fast_track"})
+        self.assertEqual(kinds, {"premium", "boost"})
         boost = Product.objects.get(kind="boost")
         self.assertEqual((boost.price_kes, boost.duration_days, boost.is_active), (50, None, True))
         self.assertEqual(Product.objects.get(kind="premium").duration_days, 7)

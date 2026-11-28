@@ -3,14 +3,21 @@ import hmac
 import logging
 import re
 from datetime import timedelta
+from decimal import InvalidOperation
 
+from apps.core.crypto import decrypt_text, encrypt_text
 from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from apps.core.crypto import decrypt_text, encrypt_text
-
-from .models import Entitlement, FinancialTransaction, PaymentCallbackLog, Product, Purchase
+from .models import (
+    EarlyRevealOrder,
+    Entitlement,
+    FinancialTransaction,
+    PaymentCallbackLog,
+    Product,
+    Purchase,
+)
 from .providers import BasePaymentProvider, default_payment_provider
 
 logger = logging.getLogger("anonymoke.store")
@@ -65,6 +72,8 @@ def create_purchase(*, user, product_code: str, phone: str, idempotency_key: str
     product = Product.objects.filter(code=product_code, is_active=True).first()
     if not product:
         raise ValueError("product_not_found")
+    if product.kind == Product.Kind.UNMASK_FAST_TRACK:
+        raise ValueError("early_reveal_requires_profile")
     normalized = normalize_kenyan_phone(phone)
     purchase = Purchase.objects.create(
         user=user,
@@ -89,23 +98,27 @@ def create_purchase(*, user, product_code: str, phone: str, idempotency_key: str
 
 
 @transaction.atomic
-def process_daraja_callback(*, payload: dict, provider=None) -> Purchase | None:
+def process_daraja_callback(*, payload: dict, provider=None, record_log=True) -> Purchase | None:
     callback = payload.get("Body", {}).get("stkCallback", {}) if isinstance(payload, dict) else {}
     checkout_id = callback.get("CheckoutRequestID")
     if not checkout_id:
         raise ValueError("callback_missing_checkout_request_id")
-    log, _ = PaymentCallbackLog.objects.update_or_create(
-        checkout_request_id=checkout_id,
-        defaults={"payload": _redact_callback(payload)},
-    )
+    log = None
+    if record_log:
+        log, _ = PaymentCallbackLog.objects.update_or_create(
+            checkout_request_id=checkout_id,
+            defaults={"payload": _redact_callback(payload)},
+        )
     purchase = Purchase.objects.select_for_update().filter(checkout_request_id=checkout_id).first()
     if not purchase:
-        log.processed_at = timezone.now()
-        log.save(update_fields=["processed_at"])
+        if log:
+            log.processed_at = timezone.now()
+            log.save(update_fields=["processed_at"])
         return None
-    if purchase.status != Purchase.Status.PENDING:
-        log.processed_at = timezone.now()
-        log.save(update_fields=["processed_at"])
+    if purchase.status == Purchase.Status.COMPLETED:
+        if log:
+            log.processed_at = timezone.now()
+            log.save(update_fields=["processed_at"])
         return purchase
     purchase.raw_callback = _redact_callback(payload)
     try:
@@ -126,8 +139,9 @@ def process_daraja_callback(*, payload: dict, provider=None) -> Purchase | None:
         if callback_code != 1037:
             purchase.status = Purchase.Status.FAILED
         purchase.save(update_fields=["result_code", "raw_callback", "status", "updated_at"])
-        log.processed_at = timezone.now()
-        log.save(update_fields=["processed_at"])
+        if log:
+            log.processed_at = timezone.now()
+            log.save(update_fields=["processed_at"])
         return purchase
     # A reported success is confirmed with Safaricom before anything is granted.
     query = _provider(provider).query_transaction(checkout_request_id=checkout_id)
@@ -136,23 +150,34 @@ def process_daraja_callback(*, payload: dict, provider=None) -> Purchase | None:
         if query.result_code is not None and query.result_code != 1037:
             purchase.status = Purchase.Status.FAILED
         purchase.save(update_fields=["result_code", "raw_callback", "status", "updated_at"])
-        log.processed_at = timezone.now()
-        log.save(update_fields=["processed_at"])
+        if log:
+            log.processed_at = timezone.now()
+            log.save(update_fields=["processed_at"])
         return purchase
 
     details = _callback_details(payload)
     try:
-        callback_amount = int(details["Amount"])
+        from decimal import Decimal
+
+        amount = Decimal(str(details["Amount"]))
+        if not amount.is_finite() or amount != amount.to_integral_value():
+            raise ValueError("invalid_callback_amount")
+        callback_amount = int(amount)
         callback_phone = normalize_kenyan_phone(str(details["PhoneNumber"]))
         receipt = str(details["MpesaReceiptNumber"])
+        if not receipt.isalnum() or not 6 <= len(receipt) <= 64 or receipt == "None":
+            raise ValueError("invalid_payment_receipt")
         stored_phone = decrypt_text(bytes(purchase.phone_ciphertext))
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, InvalidOperation):
         callback_amount = None
         callback_phone = None
         receipt = None
         stored_phone = None
     if (
-        purchase.user_id is None
+        (
+            purchase.user_id is None
+            and not EarlyRevealOrder.objects.filter(purchase=purchase).exists()
+        )
         or callback_amount != purchase.amount_kes
         or not receipt
         or not stored_phone
@@ -167,13 +192,22 @@ def process_daraja_callback(*, payload: dict, provider=None) -> Purchase | None:
         )
         purchase.status = Purchase.Status.FAILED
         purchase.save(update_fields=["result_code", "raw_callback", "status", "updated_at"])
-        log.processed_at = timezone.now()
-        log.save(update_fields=["processed_at"])
+        if log:
+            log.processed_at = timezone.now()
+            log.save(update_fields=["processed_at"])
         return purchase
 
+    if (
+        Purchase.objects.filter(mpesa_receipt=receipt).exclude(pk=purchase.pk).exists()
+        or FinancialTransaction.objects.filter(provider_reference=receipt)
+        .exclude(account_reference_hash=_phone_hash(str(purchase.pk)))
+        .exists()
+    ):
+        raise ValueError("receipt_already_used")
     purchase.status = Purchase.Status.COMPLETED
     purchase.mpesa_receipt = receipt
     purchase.completed_at = timezone.now()
+    purchase.phone_ciphertext = b""
     purchase.save(
         update_fields=[
             "result_code",
@@ -181,6 +215,7 @@ def process_daraja_callback(*, payload: dict, provider=None) -> Purchase | None:
             "status",
             "mpesa_receipt",
             "completed_at",
+            "phone_ciphertext",
             "updated_at",
         ]
     )
@@ -194,11 +229,21 @@ def process_daraja_callback(*, payload: dict, provider=None) -> Purchase | None:
             "retained_until": timezone.now() + timedelta(days=365 * 7),
         },
     )
-    _grant_entitlement(purchase)
-    if purchase.product.kind == Product.Kind.BOOST:
-        _activate_purchased_boost(purchase)
-    log.processed_at = timezone.now()
-    log.save(update_fields=["processed_at"])
+
+    if (
+        purchase.product.kind == Product.Kind.UNMASK_FAST_TRACK
+        or EarlyRevealOrder.objects.filter(purchase=purchase).exists()
+    ):
+        from .early_reveal import fulfill
+
+        fulfill(purchase)
+    else:
+        _grant_entitlement(purchase)
+        if purchase.product.kind == Product.Kind.BOOST:
+            _activate_purchased_boost(purchase)
+    if log:
+        log.processed_at = timezone.now()
+        log.save(update_fields=["processed_at"])
     return purchase
 
 

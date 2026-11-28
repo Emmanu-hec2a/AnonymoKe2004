@@ -16,7 +16,7 @@ from .serializers import (
     PurchaseCreateSerializer,
     PurchaseSerializer,
 )
-from .services import create_purchase, process_daraja_callback
+from .services import create_purchase
 
 logger = logging.getLogger("anonymoke.store")
 
@@ -25,7 +25,12 @@ class ProductListView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):  # noqa: ARG002
-        products = Product.objects.filter(is_active=True).order_by("price_kes", "code")
+        # Early reveal requires an explicit match quote, never the generic shop.
+        products = (
+            Product.objects.filter(is_active=True)
+            .exclude(kind="unmask_fast_track")
+            .order_by("price_kes", "code")
+        )
         return Response(ProductSerializer(products, many=True).data)
 
 
@@ -82,7 +87,9 @@ class DarajaCallbackView(APIView):
         if not isinstance(request.data, dict):
             return Response({"ResultCode": 1, "ResultDesc": "Invalid payload"}, status=400)
         try:
-            process_daraja_callback(payload=request.data)
+            from .payment_inbox import receive_callback
+
+            receive_callback(request.data)
         except (ValueError, PaymentProviderError) as exc:
             logger.warning("daraja_callback_rejected reason=%s", exc)
             return Response({"ResultCode": 1, "ResultDesc": "Rejected"}, status=400)
