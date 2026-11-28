@@ -4,16 +4,15 @@ import struct
 from dataclasses import dataclass
 from datetime import timedelta
 
+from apps.compliance.consent import has_active_consent
+from apps.profiles.eligibility import consented_profiles, ensure_discovery_access
+from apps.profiles.models import MatchingPreference, PrivateIdentity, Profile
+from apps.safety.models import Block
 from django.conf import settings
 from django.contrib.gis.measure import D
 from django.db import connection, transaction
 from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
-
-from apps.compliance.consent import has_active_consent
-from apps.profiles.eligibility import consented_profiles, ensure_discovery_access
-from apps.profiles.models import MatchingPreference, PrivateIdentity, Profile
-from apps.safety.models import Block
 
 from .models import Match, Swipe
 
@@ -43,6 +42,22 @@ def _queue_event(*, user_id: int, event_type: str, match_id=None, actor_alias=No
         except Exception:  # noqa: BLE001 - push delivery must not break core actions
             logger.warning("notification_enqueue_failed", exc_info=True)
 
+    if match_id and event_type.startswith("reveal."):
+
+        def publish_reveal():
+            try:
+                from asgiref.sync import async_to_sync
+                from channels.layers import get_channel_layer
+
+                layer = get_channel_layer()
+                if layer:
+                    async_to_sync(layer.group_send)(
+                        f"match-{match_id}", {"type": "chat.match_changed"}
+                    )
+            except Exception:  # noqa: BLE001 - authenticated polling remains available
+                logger.warning("reveal_realtime_unavailable", exc_info=True)
+
+        transaction.on_commit(publish_reveal)
     transaction.on_commit(dispatch)
 
 

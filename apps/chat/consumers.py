@@ -2,18 +2,17 @@ import time
 import uuid
 
 import jwt
+from apps.accounts.models import User
+from apps.matching.services import participant_match
+from apps.profiles.models import Profile
 from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from django.conf import settings
 
-from apps.accounts.models import User
-from apps.matching.services import participant_match
-from apps.profiles.models import Profile
-
 from .activity import peer_activity, update_activity
 from .models import Message
 from .serializers import MessageSerializer
-from .services import mark_delivered, mark_read, send_message
+from .services import mark_delivered, mark_read, send_message, visible_messages
 
 
 class ChatConsumer(AsyncJsonWebsocketConsumer):
@@ -42,6 +41,8 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
         self.message_times = []
         self.event_times = []
         await self.channel_layer.group_add(self.group_name, self.channel_name)
+        self.presence_group = await self._presence_group()
+        await self.channel_layer.group_add(self.presence_group, self.channel_name)
         await self.accept()
         await self.send_json({"type": "activity", **await self._activity(True, False)})
 
@@ -52,6 +53,8 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
             except ValueError:
                 pass
             await self.channel_layer.group_discard(self.group_name, self.channel_name)
+            if hasattr(self, "presence_group"):
+                await self.channel_layer.group_discard(self.presence_group, self.channel_name)
 
     async def receive_json(self, content, **kwargs):  # noqa: ARG002
         now = time.monotonic()
@@ -207,3 +210,39 @@ class ChatConsumer(AsyncJsonWebsocketConsumer):
             await self.close(code=4403)
             return
         await self.send_json({"type": "receipts.changed"})
+
+    @database_sync_to_async
+    def _presence_group(self):
+        match = participant_match(self.profile, self.match_id)
+        other_id = (
+            match.profile_b_id if match.profile_a_id == self.profile.pk else match.profile_a_id
+        )
+        return f"presence-{other_id}"
+
+    @database_sync_to_async
+    def _deleted_payload(self, message_id):
+        match = participant_match(self.profile, self.match_id)
+        message = (
+            visible_messages(self.profile, match)
+            .filter(pk=message_id, deleted_at__isnull=False)
+            .first()
+        )
+        return (
+            dict(MessageSerializer(message, context={"viewer": self.profile}).data)
+            if message
+            else None
+        )
+
+    async def chat_message_deleted(self, event):
+        if not await self._authenticate(self.token, self.match_id):
+            await self.close(code=4403)
+            return
+        payload = await self._deleted_payload(event.get("message_id"))
+        if payload:
+            await self.send_json({"type": "message.deleted", **payload})
+
+    async def chat_match_changed(self, event):
+        if not await self._authenticate(self.token, self.match_id):
+            await self.close(code=4403)
+            return
+        await self.send_json({"type": "match.changed"})

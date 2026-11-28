@@ -3,18 +3,17 @@ from datetime import timedelta
 from io import BytesIO
 from types import SimpleNamespace
 
+from apps.accounts.models import User
+from apps.compliance.consent import has_active_consent
+from apps.matching.services import participant_match
+from apps.profiles.media import MediaRejected, process_audio
+from apps.profiles.storage import MediaPayloadTooLarge, R2MediaStore
 from celery import shared_task
 from django.conf import settings
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from PIL import Image, ImageOps
-
-from apps.accounts.models import User
-from apps.compliance.consent import has_active_consent
-from apps.matching.services import participant_match
-from apps.profiles.media import MediaRejected, process_audio
-from apps.profiles.storage import MediaPayloadTooLarge, R2MediaStore
 
 from .models import ChatAttachment, Message
 
@@ -44,9 +43,9 @@ def attachment_data(asset, viewer, context=None, *, message=None):
         context[key] = participant_match(viewer, asset.match_id)
     match = context[key]
     if message is None:
-        message = Message.objects.filter(
-            attachment=asset, match=match, deleted_at__isnull=True
-        ).first()
+        message = Message.objects.filter(attachment=asset, match=match).first()
+        if message and message.deleted_at:
+            raise ValueError("attachment_not_found")
     elif message.match_id != match.pk or message.attachment_id != asset.pk or message.deleted_at:
         raise ValueError("attachment_not_found")
     if asset.sender_id != viewer.pk and (not message or message.moderation_status != "clear"):
@@ -190,15 +189,16 @@ def purge_unused_chat_uploads():
     from apps.compliance.services import default_object_storage
 
     # The account lock serializes deletion with media publication and erasure.
-    for asset in ChatAttachment.objects.filter(
-        message__isnull=True, created_at__lt=timezone.now() - timedelta(days=1)
-    )[:100]:
+    disposable = Q(message__isnull=True, created_at__lt=timezone.now() - timedelta(days=1)) | Q(
+        message__deleted_at__isnull=False
+    )
+    for asset in ChatAttachment.objects.filter(disposable)[:100]:
         with transaction.atomic():
             if not User.objects.select_for_update().filter(pk=asset.sender.user_id).exists():
                 continue
             current = (
                 ChatAttachment.objects.select_for_update(of=("self",))
-                .filter(pk=asset.pk, message__isnull=True)
+                .filter(disposable, pk=asset.pk)
                 .first()
             )
             if current:

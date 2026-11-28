@@ -2,17 +2,16 @@ import uuid
 from io import BytesIO
 from unittest.mock import patch
 
-from django.test import TestCase, TransactionTestCase, override_settings
-from django.utils import timezone
-from PIL import Image
-from rest_framework.test import APIClient
-
 from apps.accounts.models import User
 from apps.compliance.models import ConsentRecord
 from apps.compliance.services import _media_keys_for_user
 from apps.matching.models import Match
 from apps.profiles.models import Profile
 from apps.safety.models import Block
+from django.test import TestCase, TransactionTestCase, override_settings
+from django.utils import timezone
+from PIL import Image
+from rest_framework.test import APIClient
 
 from .activity import peer_activity, update_activity
 from .media import attachment_data, process_chat_attachment, sanitize_image
@@ -236,10 +235,10 @@ class ConversationTests(TestCase):
 @override_settings(CHANNEL_LAYERS={"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}})
 class RealtimeTests(TransactionTestCase):
     def test_header_auth_typing_and_disconnect_presence(self):
+        from apps.accounts.authentication import AuthenticationService
         from asgiref.sync import async_to_sync
         from channels.testing import WebsocketCommunicator
 
-        from apps.accounts.authentication import AuthenticationService
         from config.asgi import application
 
         me, other, outsider = members()

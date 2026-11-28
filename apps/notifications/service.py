@@ -117,6 +117,7 @@ def send_user_event(
     data = {"type": event_type}
     if match_id:
         data["match_id"] = str(match_id)
+    thread = f"chat-{match_id}" if event_type == "chat.message" and match_id else None
     invalid_tokens = []
     accepted = 0
     retry_devices = []
@@ -128,12 +129,15 @@ def send_user_event(
             data=data,
             android=messaging.AndroidConfig(
                 priority="high",
-                notification=messaging.AndroidNotification(channel_id="anonymoke_events"),
+                notification=messaging.AndroidNotification(
+                    channel_id="anonymoke_events",
+                    tag=thread,
+                ),
             ),
             apns=messaging.APNSConfig(
-                headers={"apns-priority": "10"},
+                headers={"apns-priority": "10", **({"apns-collapse-id": thread} if thread else {})},
                 payload=messaging.APNSPayload(
-                    aps=messaging.Aps(sound="default", badge=1),
+                    aps=messaging.Aps(sound="default", badge=1, thread_id=thread),
                 ),
             ),
         )

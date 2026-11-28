@@ -1,3 +1,6 @@
+from apps.core.cursors import decode_cursor, encode_cursor
+from apps.matching.services import participant_match
+from apps.profiles.models import Profile
 from django.db.models import Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -7,13 +10,16 @@ from rest_framework.response import Response
 from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
-from apps.core.cursors import decode_cursor, encode_cursor
-from apps.matching.services import participant_match
-from apps.profiles.models import Profile
-
-from .activity import peer_activity, update_activity
+from .activity import peer_activity, update_activity, update_app_presence
 from .serializers import MessageSerializer, MessageWriteSerializer
-from .services import list_messages, mark_delivered, mark_read, send_message, visible_messages
+from .services import (
+    delete_message,
+    list_messages,
+    mark_delivered,
+    mark_read,
+    send_message,
+    visible_messages,
+)
 
 
 def _profile_for_user(user):
@@ -176,3 +182,31 @@ class ChatActivityView(MessageReadView):
         except ValueError as error:
             return Response({"error": {"code": str(error)}}, status=404)
         return Response(activity)
+
+
+class AppPresenceView(MessageReadView):
+    http_method_names = ["put", "options"]
+    throttle_scope = "chat_activity"
+
+    def put(self, request):
+        serializer = ActivitySerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        state = update_app_presence(
+            _profile_for_user(request.user),
+            str(serializer.validated_data["session_id"]),
+            active=serializer.validated_data["active"],
+        )
+        return Response(state)
+
+
+class MessageDeleteView(MessageReadView):
+    http_method_names = ["delete", "options"]
+    throttle_scope = "chat_send"
+
+    def delete(self, request, match_id, message_id):
+        profile = _profile_for_user(request.user)
+        try:
+            message = delete_message(profile, match_id, message_id)
+        except ValueError as error:
+            return Response({"error": {"code": str(error)}}, status=404)
+        return Response(MessageSerializer(message, context={"viewer": profile}).data)

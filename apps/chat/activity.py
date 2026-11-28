@@ -1,4 +1,4 @@
-"""Short-lived activity scoped to a conversation, never global last-seen history."""
+"""Ephemeral foreground presence; typing stays conversation-scoped. No last-seen history."""
 
 import logging
 import threading
@@ -6,12 +6,11 @@ import time
 from functools import lru_cache
 
 import redis
+from apps.matching.services import participant_match
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 from django.conf import settings
 from django.core.cache import cache
-
-from apps.matching.services import participant_match
 
 _lock = threading.Lock()
 
@@ -27,7 +26,11 @@ def _keys(match, profile):
 
 def _state(match, profile, session=None, *, active=True, typing=False):
     now = time.time()
-    keys = _keys(match, profile)
+    keys = (
+        _keys(match, profile)
+        if match
+        else (f"app:presence:{profile.pk}", f"app:presence-unused:{profile.pk}")
+    )
     try:
         if settings.CACHES["default"]["BACKEND"].endswith("LocMemCache"):
             with _lock:
@@ -72,7 +75,14 @@ def _state(match, profile, session=None, *, active=True, typing=False):
 def peer_activity(profile, match_id):
     match = participant_match(profile, match_id)
     other = match.profile_b if match.profile_a_id == profile.pk else match.profile_a
-    return _state(match, other)
+    room = _state(match, other)
+    app = _state(None, other)
+    if app["active"] or room["active"]:
+        room["active"] = True
+        room["active_ttl"] = max(app["active_ttl"], room["active_ttl"])
+    elif app["active"] is None or room["active"] is None:
+        room["active"] = None
+    return room
 
 
 def update_activity(profile, match_id, session, *, active, typing):
@@ -85,3 +95,17 @@ def update_activity(profile, match_id, session, *, active, typing):
         except Exception:  # noqa: BLE001 - activity never prevents messaging
             logging.getLogger("anonymoke.chat").debug("chat_activity_realtime_unavailable")
     return peer_activity(profile, match_id)
+
+
+def update_app_presence(profile, session, *, active):
+    previous = _state(None, profile)
+    state = _state(None, profile, session, active=active)
+    # Only chats currently watching this profile subscribe to this group.
+    # Refresh the lease on heartbeats as well as on transitions.
+    layer = get_channel_layer()
+    if layer and (active or previous["active"] != state["active"]):
+        try:
+            async_to_sync(layer.group_send)(f"presence-{profile.pk}", {"type": "chat.activity"})
+        except Exception:  # noqa: BLE001 - presence must not block app usage
+            logging.getLogger("anonymoke.chat").debug("app_presence_realtime_unavailable")
+    return state

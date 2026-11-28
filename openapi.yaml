@@ -573,12 +573,68 @@ paths:
           application/json:
             schema:
               type: object
-              required: [body]
+              anyOf:
+                - required: [body]
+                  properties:
+                    body: {type: string, minLength: 1}
+                - required: [attachment_id]
               properties:
-                body: {type: string, maxLength: 2000}
+                body: {type: string, maxLength: 2000, default: ''}
+                attachment_id: {type: string, format: uuid}
+                reply_to_id: {type: string, format: uuid}
+                client_message_id: {type: string, format: uuid}
       responses:
-        '201': {description: Message created and queued for moderation.}
+        '201': {description: Text or attachment-only message created and queued for moderation.}
         '400': {description: Contact exchange, blocked content, or invalid message.}
+  /me/presence/:
+    put:
+      operationId: updateForegroundPresence
+      tags: [Chat]
+      security: [{bearerAuth: []}]
+      description: >-
+        Renew a foreground-only app lease every 20 seconds; send active=false on
+        backgrounding. Leases expire after 45 seconds. No last-seen history is stored.
+        Only existing conversation participants can observe presence through their
+        chat activity responses. Typing remains conversation-scoped.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [session_id, active]
+              properties:
+                session_id: {type: string, format: uuid}
+                active: {type: boolean}
+      responses:
+        '200': {description: Ephemeral lease state with active and active_ttl. Cache-Control no-store.}
+        '401': {description: Authentication required.}
+        '429': {description: Rate limited.}
+  /matches/{match_id}/messages/{message_id}/:
+    delete:
+      operationId: deleteOwnMessage
+      tags: [Chat]
+      security: [{bearerAuth: []}]
+      description: >-
+        Sender-only, idempotent deletion for both participants. Timelines retain
+        a content-free tombstone. Replies hide original excerpts and attachment
+        access is revoked. Existing signed media links expire within 60 seconds.
+        Connected clients receive message.deleted after commit; polling also
+        returns tombstones. Reveal changes emit match.changed.
+      parameters:
+        - {$ref: '#/components/parameters/MatchId'}
+        - in: path
+          name: message_id
+          required: true
+          schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Deleted message tombstone. Cache-Control no-store.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Message'}
+        '401': {description: Authentication required.}
+        '404': {description: Message or permitted conversation unavailable.}
   /matches/{match_id}/read/:
     post:
       operationId: markMessagesRead
@@ -1010,6 +1066,11 @@ components:
         moderation_status: {type: string, enum: [queued, clear, flagged, blocked]}
         created_at: {type: string, format: date-time}
         read_at: {type: string, format: date-time, nullable: true}
+        delivered_at: {type: string, format: date-time, nullable: true}
+        updated_at: {type: string, format: date-time}
+        deleted_at: {type: string, format: date-time, nullable: true}
+        reply_to: {type: object, nullable: true}
+        attachment: {type: object, nullable: true}
     ReportWrite:
       type: object
       required: [profile_id, reason]

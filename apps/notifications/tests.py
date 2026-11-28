@@ -1,12 +1,11 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from apps.accounts.models import User
 from celery.exceptions import Retry
 from django.test import TestCase
 from firebase_admin import exceptions, messaging
 from rest_framework.test import APIClient
-
-from apps.accounts.models import User
 
 from .models import DeviceToken
 from .service import PushDeliveryRetry, PushResult, send_user_event
@@ -23,14 +22,25 @@ class NotificationTests(TestCase):
         self.send = self.enterContext(patch("firebase_admin.messaging.send_each_for_multicast"))
 
     def response(self, *errors):
-        self.send.return_value = SimpleNamespace(responses=[
-            SimpleNamespace(success=error is None, exception=error) for error in errors
-        ])
+        self.send.return_value = SimpleNamespace(
+            responses=[SimpleNamespace(success=error is None, exception=error) for error in errors]
+        )
 
     def test_all_event_types_use_expected_channel_and_private_payload(self):
-        for event in ["like.received", "match.created", "chat.message", "reveal.requested",
-                      "reveal.accepted", "reveal.declined", "reveal.withdrawn", "match.closed",
-                      "safety.panic", "safety.safe", "safety.plan_shared", "safety.overdue"]:
+        for event in [
+            "like.received",
+            "match.created",
+            "chat.message",
+            "reveal.requested",
+            "reveal.accepted",
+            "reveal.declined",
+            "reveal.withdrawn",
+            "match.closed",
+            "safety.panic",
+            "safety.safe",
+            "safety.plan_shared",
+            "safety.overdue",
+        ]:
             with self.subTest(event=event):
                 self.response(None)
                 result = send_user_event(user_id=self.user.pk, event_type=event)
@@ -39,6 +49,28 @@ class NotificationTests(TestCase):
                 self.assertEqual(message.android.notification.channel_id, "anonymoke_events")
                 self.assertEqual(message.data, {"type": event})
                 self.assertNotIn("body", message.data)
+
+    def test_chat_notifications_replace_only_the_same_conversation(self):
+        from apps.matching.models import Match
+        from apps.profiles.models import Profile
+
+        me = Profile.objects.create(user=self.user, alias="Moon", age_years=27, gender="NB")
+        tags = []
+        for index in range(2):
+            user = User.objects.create_user(email=f"chat{index}@example.test")
+            other = Profile.objects.create(user=user, alias="Star", age_years=27, gender="NB")
+            match = Match.objects.create(profile_a=me, profile_b=other)
+            for _ in range(2):
+                self.response(None)
+                send_user_event(user_id=self.user.pk, event_type="chat.message", match_id=match.pk)
+                payload = self.send.call_args.args[0]
+                tag = payload.android.notification.tag
+                self.assertEqual(tag, f"chat-{match.pk}")
+                self.assertEqual(payload.apns.payload.aps.thread_id, tag)
+                self.assertEqual(payload.apns.headers["apns-collapse-id"], tag)
+                tags.append(tag)
+        self.assertEqual(tags[0], tags[1])
+        self.assertNotEqual(tags[0], tags[2])
 
     def test_unregistered_token_is_disabled(self):
         self.response(messaging.UnregisteredError("expired"))
@@ -96,9 +128,13 @@ class NotificationTests(TestCase):
 
     def test_task_retries_the_subset_and_uses_consumed_queue(self):
         self.assertEqual(deliver_user_event.queue, "default")
-        with (patch("apps.notifications.tasks.send_user_event",
-                    return_value=PushResult(accepted=1, retry_device_ids=(2,))),
-              patch.object(deliver_user_event, "retry", side_effect=Retry()) as retry):
+        with (
+            patch(
+                "apps.notifications.tasks.send_user_event",
+                return_value=PushResult(accepted=1, retry_device_ids=(2,)),
+            ),
+            patch.object(deliver_user_event, "retry", side_effect=Retry()) as retry,
+        ):
             with self.assertRaises(Retry):
                 deliver_user_event.run(str(self.user.pk), "like.received")
             self.assertEqual(retry.call_args.kwargs["kwargs"]["device_ids"], [2])
@@ -114,17 +150,22 @@ class NotificationTriggerTests(TestCase):
         self.other = self.profile("second")
 
     def profile(self, name):
+        from apps.compliance.models import ConsentRecord
+        from apps.profiles.models import MatchingPreference, Profile
         from django.contrib.gis.geos import Point
         from django.utils import timezone
 
-        from apps.compliance.models import ConsentRecord
-        from apps.profiles.models import MatchingPreference, Profile
-
         user = User.objects.create_user(email=f"{name}@example.test")
         profile = Profile.objects.create(
-            user=user, alias=name, gender="NB", age_years=27,
-            verification_level="verified", cell=Point(36.82, -1.28, srid=4326),
-            cell_updated_at=timezone.now(), min_age_pref=18, max_age_pref=40,
+            user=user,
+            alias=name,
+            gender="NB",
+            age_years=27,
+            verification_level="verified",
+            cell=Point(36.82, -1.28, srid=4326),
+            cell_updated_at=timezone.now(),
+            min_age_pref=18,
+            max_age_pref=40,
             max_distance_km=15,
         )
         MatchingPreference.objects.create(profile=profile, target_genders=["ALL"])
@@ -145,8 +186,9 @@ class NotificationTriggerTests(TestCase):
         self.enqueue.reset_mock()
         with self.captureOnCommitCallbacks(execute=True):
             record_swipe(self.other, self.me.public_id, "like", uuid.uuid4())
-        self.assertEqual([c.args[1] for c in self.enqueue.call_args_list],
-                         ["match.created", "match.created"])
+        self.assertEqual(
+            [c.args[1] for c in self.enqueue.call_args_list], ["match.created", "match.created"]
+        )
 
     def test_reveal_request_and_mutual_accept_trigger_correct_events(self):
         from apps.matching.models import Match
@@ -160,8 +202,9 @@ class NotificationTriggerTests(TestCase):
         self.enqueue.reset_mock()
         with self.captureOnCommitCallbacks(execute=True):
             respond_unmask(self.other, match.pk, True)
-        self.assertEqual([c.args[1] for c in self.enqueue.call_args_list],
-                         ["reveal.accepted", "reveal.accepted"])
+        self.assertEqual(
+            [c.args[1] for c in self.enqueue.call_args_list], ["reveal.accepted", "reveal.accepted"]
+        )
 
     def test_chat_push_waits_for_moderation_and_is_not_duplicated(self):
         from apps.chat.models import Message
@@ -169,11 +212,14 @@ class NotificationTriggerTests(TestCase):
         from apps.matching.models import Match
 
         match = Match.objects.create(profile_a=self.me, profile_b=self.other)
-        message = Message.objects.create(match=match, sender=self.me,
-                                         body="Hello there", moderation_status="queued")
+        message = Message.objects.create(
+            match=match, sender=self.me, body="Hello there", moderation_status="queued"
+        )
         self.enqueue.assert_not_called()
-        with (self.captureOnCommitCallbacks(execute=True),
-              patch("apps.chat.services._publish_message")):
+        with (
+            self.captureOnCommitCallbacks(execute=True),
+            patch("apps.chat.services._publish_message"),
+        ):
             moderate_message(message.pk)
             moderate_message(message.pk)
         self.assertEqual([c.args[1] for c in self.enqueue.call_args_list], ["chat.message"])

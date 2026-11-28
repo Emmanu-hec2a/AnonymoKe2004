@@ -2,6 +2,9 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime
 
+from apps.matching.services import _lock_pair, participant_match
+from apps.safety.models import Block
+from apps.safety.moderation import scan_text
 from asgiref.sync import async_to_sync
 from channels.layers import get_channel_layer
 from django.conf import settings
@@ -9,10 +12,6 @@ from django.db import transaction
 from django.db.models import Q
 from django.db.models.functions import Coalesce
 from django.utils import timezone
-
-from apps.matching.services import _lock_pair, participant_match
-from apps.safety.models import Block
-from apps.safety.moderation import scan_text
 
 from .models import Message
 
@@ -157,7 +156,11 @@ def moderate_message(message_id):
         .filter(pk=message_id)
         .first()
     )
-    if not message or message.moderation_status != Message.ModerationStatus.QUEUED:
+    if (
+        not message
+        or message.deleted_at
+        or message.moderation_status != Message.ModerationStatus.QUEUED
+    ):
         return 0
     if message.attachment_id:
         asset = message.attachment
@@ -225,7 +228,7 @@ def list_messages(profile, match_id, before: datetime | None, limit: int = 50):
 
 def visible_messages(profile, match):
     return (
-        Message.objects.filter(match=match, deleted_at__isnull=True)
+        Message.objects.filter(match=match)
         .filter(Q(sender=profile) | Q(moderation_status=Message.ModerationStatus.CLEAR))
         .select_related(
             "sender", "attachment__sender__user", "reply_to__sender", "reply_to__attachment"
@@ -323,4 +326,36 @@ def review_message(message_id, *, approve, actor, reason):
     )
     if approve:
         publish_approved_message(message)
+    return message
+
+
+@transaction.atomic
+def delete_message(profile, match_id, message_id):
+    match = participant_match(profile, match_id)
+    message = (
+        Message.objects.select_for_update(of=("self",))
+        .select_related("sender")
+        .filter(pk=message_id, match=match, sender=profile)
+        .first()
+    )
+    if not message:
+        raise ValueError("message_not_found")
+    if message.deleted_at:
+        return message
+    message.deleted_at = timezone.now()
+    message.body = ""
+    message.save(update_fields=["deleted_at", "body", "updated_at"])
+
+    def publish():
+        try:
+            layer = get_channel_layer()
+            if layer:
+                async_to_sync(layer.group_send)(
+                    f"match-{match_id}",
+                    {"type": "chat.message_deleted", "message_id": str(message.pk)},
+                )
+        except Exception:  # noqa: BLE001 - polling also returns the tombstone
+            logger.warning("message_delete_realtime_unavailable", exc_info=True)
+
+    transaction.on_commit(publish)
     return message
