@@ -10,6 +10,7 @@ from apps.profiles.models import MatchingPreference, PrivateIdentity, Profile
 from apps.safety.models import Block
 from django.conf import settings
 from django.contrib.gis.measure import D
+from django.core import signing
 from django.db import connection, transaction
 from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone
@@ -18,7 +19,9 @@ from .models import Match, Swipe
 
 STALE_LOCATION_DAYS = 7
 UNMASK_COOLDOWN_HOURS = 24
-LIKE_TTL_HOURS = 24
+LIKE_TTL_HOURS = 7 * 24
+INCOMING_LIKE_SALT = "incoming-like:v1"
+INCOMING_LIKE_TOKEN_SECONDS = 15 * 60
 logger = logging.getLogger("anonymoke.matching")
 
 
@@ -180,6 +183,7 @@ def record_swipe(me: Profile, public_id, action: str, client_swipe_id) -> SwipeR
             to_profile=me,
             action=Swipe.Action.LIKE,
             is_undone=False,
+            created_at__gte=timezone.now() - timedelta(hours=LIKE_TTL_HOURS),
         ).exists()
         if reciprocal:
             profile_a, profile_b = sorted([me, target], key=lambda item: str(item.id))
@@ -207,6 +211,51 @@ def record_swipe(me: Profile, public_id, action: str, client_swipe_id) -> SwipeR
         elif match is None:
             _queue_event(user_id=target.user_id, event_type="like.received")
     return SwipeResult(swipe=swipe, match=match)
+
+
+@transaction.atomic
+def respond_to_incoming_like(me, public_id, action, client_swipe_id, response_token):
+    """Respond only to the exact incoming like offered to this recipient.
+
+    Reusing record_swipe keeps matching, eligibility and request idempotency in
+    one place. Pair locking serializes this with withdrawal/resend. The nonce
+    distinguishes a new like when a direction's existing Swipe row is reused.
+    """
+    ensure_discovery_access(me)
+    _lock_pair(me, me)
+    if Swipe.objects.filter(from_profile=me, client_swipe_id=client_swipe_id).exists():
+        return record_swipe(me, public_id, action, client_swipe_id)
+    try:
+        offered = signing.loads(
+            response_token, salt=INCOMING_LIKE_SALT, max_age=INCOMING_LIKE_TOKEN_SECONDS
+        )
+    except signing.SignatureExpired as exc:
+        raise ValueError("like_response_expired") from exc
+    except signing.BadSignature as exc:
+        raise ValueError("like_response_invalid") from exc
+    if not isinstance(offered, dict) or (
+        offered.get("recipient") != str(me.public_id) or offered.get("liker") != str(public_id)
+    ):
+        raise ValueError("like_response_invalid")
+    target = eligible_target(me, public_id)
+    _lock_pair(me, target)
+    incoming = (
+        Swipe.objects.select_for_update()
+        .filter(
+            from_profile=target,
+            to_profile=me,
+            action=Swipe.Action.LIKE,
+            is_undone=False,
+            created_at__gte=timezone.now() - timedelta(hours=LIKE_TTL_HOURS),
+        )
+        .first()
+    )
+    if incoming is None or str(incoming.client_swipe_id) != offered.get("nonce"):
+        raise ValueError("incoming_like_unavailable")
+    # A prior pass/like must not be silently treated as a fresh response.
+    if Swipe.objects.filter(from_profile=me, to_profile=target, is_undone=False).exists():
+        raise ValueError("incoming_like_unavailable")
+    return record_swipe(me, public_id, action, client_swipe_id)
 
 
 @transaction.atomic

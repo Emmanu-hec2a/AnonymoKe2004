@@ -1,15 +1,15 @@
 from datetime import timedelta
 
+from apps.accounts.models import User
+from apps.matching.models import Match, Swipe
+from apps.matching.services import LIKE_TTL_HOURS
+from apps.profiles.eligibility import consented_profiles, ensure_discovery_access
+from apps.profiles.models import MatchingPreference, Profile
+from apps.safety.models import Block
 from django.contrib.gis.db.models.functions import Distance
 from django.contrib.gis.measure import D
 from django.db.models import Exists, F, OuterRef, Q
 from django.utils import timezone
-
-from apps.accounts.models import User
-from apps.matching.models import Match, Swipe
-from apps.profiles.eligibility import consented_profiles, ensure_discovery_access
-from apps.profiles.models import MatchingPreference, Profile
-from apps.safety.models import Block
 
 from .models import ProfileBoost
 
@@ -78,7 +78,7 @@ def candidate_queryset(
                 )
             ),
             # People who already liked you come first: one like from you makes a match.
-            # This never reaches the client; "who liked you" stays a premium list.
+            # Full incoming queues are Premium; free users can answer one at a time.
             liked_me=Exists(
                 Swipe.objects.filter(
                     from_profile_id=OuterRef("pk"),
@@ -86,6 +86,7 @@ def candidate_queryset(
                     action=Swipe.Action.LIKE,
                     is_undone=False,
                     created_at__lte=ranked_at,
+                    created_at__gte=timezone.now() - timedelta(hours=LIKE_TTL_HOURS),
                 )
             ),
         )

@@ -13,8 +13,80 @@ tags:
   - name: Safety
   - name: Moderation
   - name: Store
+  - name: Matching
   - name: Finance
 paths:
+  /likes/:
+    get:
+      operationId: incomingLikes
+      tags: [Matching]
+      description: >-
+        Returns only eligible anonymous profiles. Free accounts receive the oldest
+        active incoming like, one at a time; Premium accounts receive a paginated
+        list. Free accounts ignore cursors, including after Premium expiry.
+        Unanswered likes last seven days. Cache-Control no-store, private.
+      parameters:
+        - in: query
+          name: cursor
+          schema: {type: string}
+      responses:
+        '200':
+          description: Incoming queue, masked profiles only.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/IncomingLikesPage'}
+        '400': {description: Invalid Premium pagination cursor.}
+        '401': {description: Authentication required.}
+        '429': {description: Rate limited.}
+  /likes/respond/:
+    post:
+      operationId: respondToIncomingLike
+      tags: [Matching]
+      description: >-
+        Like back or pass the exact incoming like offered to this account. The
+        response token is recipient- and like-nonce-bound and expires in 15 minutes.
+        Duplicate client IDs replay the result; changing the intent conflicts.
+        Withdrawn, replaced or expired likes never become new outgoing likes.
+        Like back and matching do not require Premium. Cache-Control no-store, private.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/SwipeWrite'}
+                - type: object
+                  required: [response_token]
+                  properties:
+                    response_token: {type: string, maxLength: 2048}
+      responses:
+        '200':
+          description: Idempotent response outcome.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [is_match, match_id, client_swipe_id]
+                properties:
+                  is_match: {type: boolean}
+                  match_id: {type: string, format: uuid, nullable: true}
+                  client_swipe_id: {type: string, format: uuid}
+        '400': {description: Invalid or stale offer, unavailable profile, or conflicting request ID. Refresh the queue.}
+        '401': {description: Authentication required.}
+        '429': {description: Rate limited.}
+  /likes/sent/:
+    get:
+      operationId: sentLikes
+      tags: [Matching]
+      description: Active unanswered outgoing likes, newest first. Seven-day expiry. Cache-Control no-store, private.
+      parameters:
+        - in: query
+          name: cursor
+          schema: {type: string}
+      responses:
+        '200': {description: Masked cards with client_swipe_id, liked_at, expires_at, count and next_cursor.}
+        '400': {description: Invalid pagination cursor.}
+        '401': {description: Authentication required.}
   /auth/magic-link/request/:
     post:
       operationId: requestMagicLink
@@ -1147,6 +1219,28 @@ components:
         audio_duration_s: {type: number, nullable: true}
         is_verified: {type: boolean}
         is_boosted: {type: boolean}
+    IncomingLikesPage:
+      type: object
+      required: [count, can_view, can_view_all, view_mode, ttl_days, items, next_cursor]
+      properties:
+        count: {type: integer, minimum: 0}
+        can_view: {type: boolean, description: Legacy client compatibility; true for single and full views.}
+        can_view_all: {type: boolean}
+        view_mode: {type: string, enum: [single, all]}
+        ttl_days: {type: integer, const: 7}
+        unavailable_reason: {type: string}
+        next_cursor: {type: string, nullable: true}
+        items:
+          type: array
+          items:
+            allOf:
+              - {$ref: '#/components/schemas/DiscoveryCard'}
+              - type: object
+                required: [response_token, liked_at, expires_at]
+                properties:
+                  response_token: {type: string}
+                  liked_at: {type: string, format: date-time}
+                  expires_at: {type: string, format: date-time}
     SwipeWrite:
       type: object
       required: [profile_id, action, client_swipe_id]

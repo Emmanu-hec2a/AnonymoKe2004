@@ -2,12 +2,6 @@ import uuid
 from datetime import timedelta
 from unittest.mock import patch
 
-from django.contrib.gis.geos import Point
-from django.core.cache import cache
-from django.test import TestCase, override_settings
-from django.utils import timezone
-from rest_framework.test import APIClient
-
 from apps.accounts.models import User
 from apps.chat.models import Message
 from apps.chat.services import mark_read, moderate_message, send_message
@@ -17,6 +11,11 @@ from apps.core.cursors import decode_cursor, encode_cursor
 from apps.profiles.models import MatchingPreference, Profile
 from apps.safety.services import block_profile
 from apps.store.models import Entitlement, Product, Purchase
+from django.contrib.gis.geos import Point
+from django.core.cache import cache
+from django.test import TestCase, override_settings
+from django.utils import timezone
+from rest_framework.test import APIClient
 
 from .inbox import inbox_queryset, match_summary
 from .models import Match, Swipe
@@ -236,8 +235,10 @@ class MatchesIntegrationTests(TestCase):
         response = self.client.get("/api/v1/likes/")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["count"], 1)
-        self.assertFalse(response.data["can_view"])
-        self.assertEqual(response.data["items"], [])
+        self.assertTrue(response.data["can_view"])
+        self.assertFalse(response.data["can_view_all"])
+        self.assertEqual(response.data["items"][0]["profile_id"], str(liker.public_id))
+        self.assertNotIn("real_avatar_url", response.data["items"][0])
         product = Product.objects.create(
             code="test-premium", name="Premium", price_kes=150, kind="premium"
         )
@@ -288,7 +289,7 @@ class MatchesIntegrationTests(TestCase):
         item = response.data["items"][0]
         self.assertEqual(item["profile_id"], str(waiting.public_id))
         self.assertEqual(item["client_swipe_id"], str(swipe.client_swipe_id))
-        self.assertEqual(item["expires_at"], swipe.created_at + timedelta(hours=24))
+        self.assertEqual(item["expires_at"], swipe.created_at + timedelta(days=7))
         self.assertNotIn("real_avatar_url", item)
         self.assertIsNone(response.data["next_cursor"])
 

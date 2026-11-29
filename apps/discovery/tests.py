@@ -2,17 +2,16 @@ import uuid
 from datetime import timedelta
 from unittest.mock import patch
 
-from django.contrib.gis.geos import Point
-from django.test import TestCase, override_settings
-from django.utils import timezone
-from rest_framework.test import APIClient
-
 from apps.accounts.models import User
 from apps.compliance.models import ConsentRecord
 from apps.matching.models import Match, Swipe
 from apps.matching.services import eligible_target, record_swipe, undo_pass
 from apps.profiles.models import MatchingPreference, Profile
 from apps.store.models import Entitlement, Product, Purchase
+from django.contrib.gis.geos import Point
+from django.test import TestCase, override_settings
+from django.utils import timezone
+from rest_framework.test import APIClient
 
 from .boosts import activate_boost
 from .services import candidate_feed
@@ -185,14 +184,14 @@ class DiscoverIntegrationTests(TestCase):
         with self.assertRaisesMessage(ValueError, "like_already_matched"):
             undo_pass(self.me, matched_id)
 
-    def test_unanswered_likes_expire_after_24h_but_matched_likes_stay(self):
+    def test_unanswered_likes_expire_after_seven_days_but_matched_likes_stay(self):
         from apps.matching.services import expire_unanswered_likes
 
         stale = record_swipe(self.me, self.other.public_id, "like", uuid.uuid4()).swipe
         matched = self.make_profile("matched@example.test", "M", 30, 36.83)
         record_swipe(matched, self.me.public_id, "like", uuid.uuid4())
         kept = record_swipe(self.me, matched.public_id, "like", uuid.uuid4()).swipe
-        old = timezone.now() - timedelta(hours=25)
+        old = timezone.now() - timedelta(days=7, hours=1)
         Swipe.objects.filter(pk__in=[stale.pk, kept.pk]).update(created_at=old)
         self.assertEqual(expire_unanswered_likes(), 1)
         stale.refresh_from_db()

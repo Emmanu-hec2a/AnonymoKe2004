@@ -40,7 +40,7 @@ minutes. New audio URLs are not issued after voice consent is revoked.
   a like that already became a match returns `like_already_matched` (close the
   match instead). Repeating an undo is idempotent. Unknown ids return
   `swipe_not_found`.
-- Unanswered likes expire 24 hours after they are made (checked every 10
+- Unanswered likes expire seven days after they are made (cleanup every 10
   minutes). The profile returns to the liker's feed and leaves the other
   person's likes list; liking again later is allowed.
 - `GET /api/v1/me/boost/`: returns `active_until` and `available_boosts`.

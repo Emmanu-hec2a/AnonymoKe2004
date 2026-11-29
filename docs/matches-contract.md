@@ -13,14 +13,16 @@ retries queued messages whose initial moderation dispatch failed or stalled.
   preview, activity time, unread count, viewer profile ID and reveal status
   (`none`, `incoming`, `outgoing`, `revealed`). Legacy clients can still request
   the unpaginated first 50 matches.
-- `GET /api/v1/likes/` returns an eligible nearby incoming-like count. Identities
-  are withheld unless an active Premium entitlement exists. Premium results
-  contain anonymous discovery cards and a signed pagination cursor. Liking back
-  uses the normal eligibility-checked swipe endpoint and a stable client UUID.
+- `GET /api/v1/likes/` returns an eligible nearby incoming-like count and one
+  anonymous card at a time for free accounts. Premium provides the full paginated
+  list. `can_view_all` identifies that access level; free requests ignore cursors.
+  Like back or Pass through `POST /api/v1/likes/respond/` using the card's signed
+  `response_token` and a stable `client_swipe_id`. Withdrawn or replaced likes
+  cannot become new outgoing likes. See [Incoming likes](INCOMING_LIKES.md).
 - `GET /api/v1/likes/sent/` lists the likes you sent that have not been answered
   or withdrawn, newest first, 20 per page with a signed cursor. No Premium is
   needed. Each item is the anonymous discovery card plus `client_swipe_id`,
-  `liked_at` and `expires_at` (`liked_at` + 24h, when the like is withdrawn
+  `liked_at` and `expires_at` (`liked_at` + 7 days, when the like is withdrawn
   automatically). Likes that became a live match are not listed; close the
   match instead. Withdraw a listed like with `POST /api/v1/swipes/undo/` and
   its `client_swipe_id`. `distance_bucket` is null when either side has no cell.
